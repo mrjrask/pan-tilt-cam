@@ -88,12 +88,17 @@ def main():
                 if touch:
                     # Chromium touch input exercises pointer capture and touch-action.
                     pad = page.locator("#joystick")
-                    pad.scroll_into_view_if_needed()
+                    expect(pad).to_have_attribute("aria-disabled", "false")
+                    pad.evaluate("el => el.scrollIntoView({block: 'center', inline: 'nearest'})")
+                    page.wait_for_timeout(150)
                     box = pad.bounding_box()
                     x, y = box["x"] + box["width"] * .77, box["y"] + box["height"] * .5
+                    hit = page.evaluate("p => document.elementFromPoint(p.x, p.y)?.closest('#joystick') !== null", {"x": x, "y": y})
+                    assert hit, (label, "joystick touch point obstructed", box)
                     cdp = context.new_cdp_session(page)
                     cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]})
                     page.wait_for_timeout(450)
+                    assert "active" in pad.get_attribute("class"), (label, "touch did not activate joystick", box)
                     cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
                     assert rig.pan > 0, f"{label}: joystick did not move"
                     stable_position(rig)

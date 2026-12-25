@@ -23,6 +23,10 @@
       <h2>Pan &amp; tilt</h2>
       <span class="position" id="position">P —° · T —°</span>
     </div>
+    <div class="actions motion-toolbar">
+      <button class="primary" id="center" disabled>Center</button>
+      <button id="release" disabled>Release servos</button>
+    </div>
     <div class="controller">
       <div class="joystick-wrap">
         <div id="joystick" role="group" tabindex="0" aria-label="Live joystick; drag or use arrow keys" aria-describedby="controller-help" aria-disabled="true">
@@ -53,10 +57,6 @@
     <div class="invert-options">
       <label><input type="checkbox" id="invert-pan"> Reverse pan</label>
       <label><input type="checkbox" id="invert-tilt"> Reverse tilt</label>
-    </div>
-    <div class="actions">
-      <button class="primary" id="center" disabled>Center</button>
-      <button id="release" disabled>Release servos</button>
     </div>
     <p id="servo-status" class="hint">No movement commanded.</p>
     <details class="manual" id="manual-angles">

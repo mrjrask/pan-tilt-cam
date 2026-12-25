@@ -76,7 +76,7 @@ function updateMotionControls() {
   for (const button of directionButtons) button.disabled = !usable;
   for (const id of ["move", "center", "release"]) $(id).disabled = !connected || motionBusy || !!activeControl;
   $("controller-help").textContent = usable
-    ? "Hold a direction or drag the joystick. Release to stop."
+    ? "Hold a direction or drag the joystick. Release to stop. Directions follow the preview."
     : "Center or move to a known angle first. Then use the joystick or direction buttons.";
 }
 function render(s, updateMotion = true) {
@@ -169,6 +169,11 @@ function stopController(source) {
   for (const button of directionButtons) button.classList.remove("active");
   updateMotionControls();
 }
+// A 180-degree rotation swaps both screen axes. Manual reversal is an
+// independent override, so it is XORed with the selected video orientation.
+function screenAxisReversed(axis) {
+  return $("rotate").checked !== $("invert-" + axis).checked;
+}
 function stepFor(value, maxStep, reverse) {
   if (!value) return 0;
   return Math.sign(value) * Math.max(1, Math.round(Math.abs(value) * maxStep)) * (reverse ? -1 : 1);
@@ -177,8 +182,8 @@ async function jogRequest(x, y) {
   if (motionBusy || !connected || !knownPosition) return;
   const step = Number($("speed").value);
   const data = {
-    pan: stepFor(x, step, $("invert-pan").checked),
-    tilt: stepFor(y, step, $("invert-tilt").checked),
+    pan: stepFor(x, step, screenAxisReversed("pan")),
+    tilt: stepFor(y, step, screenAxisReversed("tilt")),
   };
   if (!data.pan && !data.tilt) return;
   motionBusy = true; motionEpoch++; updateMotionControls();

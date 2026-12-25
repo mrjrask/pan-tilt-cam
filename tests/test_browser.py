@@ -52,6 +52,10 @@ def main():
     image.save(output, "JPEG")
     rig.frame = output.getvalue()
     rig.camera_status = "Live"
+    rig.capabilities.update(model="imx708_wide", autofocus=True, single_focus=True,
+                            lens=[0, 32, 1], hdr=True, photo_size=[4608, 2592])
+    rig.full_photo = Mock(return_value=rig.frame)
+    rig.save = Mock(return_value="/home/pi/Pictures/camera-full-test.jpg")
     rig.metadata = dict(fps=15, exposure_ms=10, gain=1, red=1.5, blue=1.5)
     server = Server(("127.0.0.1", 0), rig, "test-password-12345678", Path(__file__).resolve().parents[1] / "web")
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -152,6 +156,36 @@ def main():
                 page.locator("#release").click()
                 expect(page.locator("#joystick")).to_have_attribute("aria-disabled", "true")
                 assert (rig.pan, rig.tilt) == (None, None)
+                if not touch:
+                    with page.expect_response(lambda r: r.url.endswith("/api/image")):
+                        page.locator("#resolution").select_option("1920x1080")
+                    assert rig.settings["resolution"] == "1920x1080"
+                    with page.expect_response(lambda r: r.url.endswith("/api/image")):
+                        page.locator("#hdr").check()
+                    assert rig.settings["hdr"]
+                    with page.expect_response(lambda r: r.url.endswith("/api/image")):
+                        page.locator("#focus_mode").select_option("Manual")
+                    expect(page.locator("#lens_position")).to_be_enabled()
+                    with page.expect_response(lambda r: r.url.endswith("/api/image")):
+                        page.locator("#lens_position").fill("2.5")
+                    assert rig.settings["lens_position"] == 2.5
+                    with page.expect_response(lambda r: r.url.endswith("/api/image")):
+                        page.locator("#focus_mode").select_option("Auto")
+                    expect(page.locator("#focus-now")).to_be_enabled()
+                    with page.expect_response(lambda r: r.url.endswith("/api/focus")):
+                        page.locator("#focus-now").click()
+                    assert rig.focus_pending
+                    with page.expect_download() as download:
+                        page.locator("#photo-download").click()
+                    assert download.value.suggested_filename.endswith(".jpg")
+                    page.locator("#photo-save").click()
+                    expect(page.locator("#photo-status")).to_contain_text("Saved")
+                    rig.save.assert_called_once_with(rig.frame, full=True)
+                # Even the last exposure control remains close to the visible preview.
+                page.locator("#gain").scroll_into_view_if_needed()
+                page.wait_for_timeout(150)
+                video = page.locator(".video").bounding_box()
+                assert video and video["y"] >= -1 and video["y"] + video["height"] <= height + 1, (label, video)
                 assert not errors, (label, errors)
                 context.close()
                 print("PASS", label, flush=True)

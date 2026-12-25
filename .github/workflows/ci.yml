@@ -61,6 +61,8 @@ jobs:
           python-version: '3.13'
       - name: Test authenticated web API, stream and control validation
         run: python tests/test_web.py
+      - name: Test camera modes, autofocus and still capture
+        run: python tests/test_camera_features.py
       - name: Validate browser JavaScript
         run: node --check web/app.js
 

@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 
 DEFAULTS = dict(brightness=0.0, contrast=1.0, saturation=1.0, sharpness=1.0,
                 tint=1.0, awb="Auto", red=1.5, blue=1.5, auto_exposure=True,
-                exposure_ms=10.0, gain=1.0, rotate=False)
+                exposure_ms=10.0, gain=1.0, rotate=True)
 RANGES = dict(brightness=(-1, 1), contrast=(0, 3), saturation=(0, 3),
               sharpness=(0, 4), tint=(.5, 2), red=(.1, 4), blue=(.1, 4),
               exposure_ms=(.1, 33), gain=(1, 8))
@@ -89,24 +89,43 @@ class Rig:
             self.settings.update(values)
             self.revision += 1
 
-    def move(self, data):
-        pan, tilt = validate_angles(data, self.limit)
-        with self.servo_lock:
-            try:
-                if self.servo is None:
-                    import pantilthat
-                    self.servo = pantilthat
+    def _command_angles(self, pan, tilt, *, changed_only=False):
+        """Caller holds servo_lock. Angles are already validated and bounded."""
+        try:
+            if self.servo is None:
+                import pantilthat
+                self.servo = pantilthat
+            if not changed_only or pan != self.pan:
                 self.servo.pan(pan)
                 with self.cv:
                     self.pan = pan
+            if not changed_only or tilt != self.tilt:
                 self.servo.tilt(tilt)
                 with self.cv:
                     self.tilt = tilt
-                    self.servo_status = f"Commanded pan {pan}°, tilt {tilt}°."
-            except Exception as exc:
-                with self.cv:
-                    self.servo_status = f"Pan-Tilt error: {exc}"
-                raise RuntimeError(self.servo_status) from exc
+            with self.cv:
+                self.servo_status = f"Commanded pan {pan}°, tilt {tilt}°."
+        except Exception as exc:
+            with self.cv:
+                self.servo_status = f"Pan-Tilt error: {exc}"
+            raise RuntimeError(self.servo_status) from exc
+
+    def move(self, data):
+        pan, tilt = validate_angles(data, self.limit)
+        with self.servo_lock:
+            self._command_angles(pan, tilt)
+
+    def jog(self, data):
+        # Stateless incremental commands cannot continue after a client disconnects.
+        pan_delta, tilt_delta = validate_angles(data, 4)
+        with self.servo_lock:
+            if self.pan is None or self.tilt is None:
+                raise RuntimeError("Center or use manual angles before jogging.")
+            if pan_delta == tilt_delta == 0:
+                return
+            pan = min(self.limit, max(-self.limit, self.pan + pan_delta))
+            tilt = min(self.limit, max(-self.limit, self.tilt + tilt_delta))
+            self._command_angles(pan, tilt, changed_only=True)
 
     def release(self):
         with self.servo_lock:
@@ -119,8 +138,10 @@ class Rig:
                 except Exception as exc:
                     errors.append(str(exc))
             with self.cv:
+                # Without powered drive the mount may sag or be moved by hand.
+                self.pan = self.tilt = None
                 self.servo_status = ("Servo release error: " + "; ".join(errors)
-                                     if errors else "Servo drive released.")
+                                     if errors else "Servo drive released; position unknown.")
             if errors:
                 raise RuntimeError(self.servo_status)
 
@@ -356,6 +377,8 @@ class Handler(BaseHTTPRequestHandler):
                 rig.update(DEFAULTS)
             elif path == "/api/move":
                 rig.move(data)
+            elif path == "/api/jog":
+                rig.jog(data)
             elif path == "/api/release":
                 rig.release()
             elif path == "/api/save":

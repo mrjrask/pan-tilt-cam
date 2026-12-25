@@ -62,8 +62,33 @@ class WebTests(unittest.TestCase):
         self.rig.servo.tilt.assert_called_once_with(-10)
         self.assertEqual(self.request("POST", "/api/release", {})[0], 200)
         self.assertEqual(self.rig.servo.servo_enable.call_count, 2)
+        self.assertEqual((self.rig.pan, self.rig.tilt), (None, None))
+        self.assertEqual(self.request("POST", "/api/jog", {"pan": 1, "tilt": 0})[0], 503)
         self.request("POST", "/api/reset", {})
         self.assertEqual(self.rig.settings, DEFAULTS)
+        self.assertTrue(self.rig.settings["rotate"])
+
+    def test_jog(self):
+        # Unknown startup position must not cause an unexpected centering move.
+        self.assertEqual(self.request("POST", "/api/jog", {"pan": 1, "tilt": 0})[0], 503)
+        self.rig.servo.pan.assert_not_called()
+        self.assertEqual(self.request("POST", "/api/move", {"pan": 44, "tilt": -44})[0], 200)
+        self.assertEqual(self.request("POST", "/api/jog", {"pan": 5, "tilt": 0})[0], 400)
+        self.assertEqual(self.request("POST", "/api/jog", {"pan": True, "tilt": 0})[0], 400)
+        self.assertEqual(self.request("POST", "/api/jog", {"pan": 1, "tilt": 0}, auth=False)[0], 401)
+        self.assertEqual(self.request("POST", "/api/jog", {"pan": 1, "tilt": 0}, control=False)[0], 403)
+        self.assertEqual(self.request("POST", "/api/jog", {"pan": 4, "tilt": -4})[0], 200)
+        self.assertEqual((self.rig.pan, self.rig.tilt), (45, -45))
+        self.rig.servo.pan.assert_called_with(45)
+        self.rig.servo.tilt.assert_called_with(-45)
+        counts = (self.rig.servo.pan.call_count, self.rig.servo.tilt.call_count)
+        self.assertEqual(self.request("POST", "/api/jog", {"pan": 4, "tilt": -4})[0], 200)
+        self.assertEqual((self.rig.servo.pan.call_count, self.rig.servo.tilt.call_count), counts)
+        self.assertEqual(self.request("POST", "/api/jog", {"pan": -2, "tilt": 0})[0], 200)
+        self.assertEqual((self.rig.pan, self.rig.tilt), (43, -45))
+        self.assertEqual(self.rig.servo.tilt.call_count, counts[1])
+        self.assertEqual(self.request("POST", "/api/jog", {"pan": 0, "tilt": 0})[0], 200)
+        self.assertEqual(self.rig.pan, 43)
 
     def test_snapshot_and_stream(self):
         self.assertEqual(self.request("GET", "/snapshot.jpg")[0], 503)

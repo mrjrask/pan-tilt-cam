@@ -8,6 +8,8 @@ let connected = false, knownPosition = false, manualDirty = false;
 let pending = {}, imageTimer, imageSending = false, dirty = new Set();
 let motionBusy = false, activeControl = null, jogTimer, motionEpoch = 0;
 const heldKeys = new Set();
+let cameraReady = false, photoBusy = false, localPhotoBusy = false;
+let caps = {autofocus: false, single_focus: false, lens: null, hdr: false, photo_size: null};
 
 function slider(parent, key, label, min, max, step, value, image = true) {
   const row = document.createElement("div"); row.className = "slider";
@@ -31,6 +33,7 @@ slider("wb-sliders", "red", "Red gain", .1, 4, .05, 1.5);
 slider("wb-sliders", "blue", "Blue gain", .1, 4, .05, 1.5);
 slider("exposure-sliders", "exposure_ms", "Exposure (ms)", .1, 33, .1, 10);
 slider("exposure-sliders", "gain", "Analogue gain", 1, 8, .1, 1);
+slider("focus-slider", "lens_position", "Lens position (dioptres)", 0, 32, .1, 0);
 slider("motion-sliders", "pan", "Pan (degrees)", -45, 45, 1, 0, false);
 slider("motion-sliders", "tilt", "Tilt (degrees)", -45, 45, 1, 0, false);
 
@@ -53,7 +56,19 @@ async function post(path, data) {
 function enableManualImage() {
   for (const key of ["red", "blue"]) sliders[key].input.disabled = $("awb").value !== "Manual";
   for (const key of ["exposure_ms", "gain"]) sliders[key].input.disabled = $("auto_exposure").checked;
+  sliders.lens_position.input.disabled = !cameraReady || !caps.lens || $("focus_mode").value !== "Manual" || photoBusy || localPhotoBusy;
+  $("focus-now").disabled = !cameraReady || !caps.single_focus || $("focus_mode").value !== "Auto" || photoBusy || localPhotoBusy;
 }
+function cameraButtons() {
+  const busy = photoBusy || localPhotoBusy;
+  $("resolution").disabled = !cameraReady || busy;
+  $("hdr").disabled = !cameraReady || !caps.hdr || busy;
+  $("focus_mode").disabled = !cameraReady || !caps.autofocus || busy;
+  $("photo-download").disabled = !cameraReady || !caps.photo_size || busy;
+  $("photo-save").disabled = $("photo-download").disabled;
+  enableManualImage();
+}
+
 function queueImage(key, value) {
   pending[key] = value; dirty.add(key); enableManualImage();
   clearTimeout(imageTimer); imageTimer = setTimeout(flushImage, 120);
@@ -63,7 +78,7 @@ async function flushImage() {
   imageSending = true;
   const values = pending; pending = {};
   try { render(await post("/api/image", values), false); }
-  catch (error) { message(error.message); }
+  catch (error) { message(error.message); $("mode-error").textContent = error.message; }
   finally {
     for (const key of Object.keys(values)) if (!(key in pending)) dirty.delete(key);
     imageSending = false;
@@ -85,11 +100,24 @@ function render(s, updateMotion = true) {
   $("connection").classList.toggle("live", s.ready);
   if ($("camera-status").textContent !== s.camera) $("camera-status").textContent = s.camera;
   if ($("control-error").textContent !== s.control_error) $("control-error").textContent = s.control_error;
+  caps = s.capabilities || caps;
+  cameraReady = s.ready;
+  photoBusy = Boolean(s.photo_busy);
+  $("camera-model").textContent = caps.model || "";
+  $("mode-error").textContent = s.mode_error || "";
+  for (const option of $("resolution").options) option.disabled = !(caps.resolutions || []).includes(option.value);
+  for (const option of $("focus_mode").options) {
+    option.disabled = option.value === "Auto" ? !caps.single_focus : option.value === "Manual" ? !caps.lens : !caps.autofocus;
+  }
+  if (caps.lens) {
+    sliders.lens_position.input.min = caps.lens[0];
+    sliders.lens_position.input.max = caps.lens[1];
+  }
   for (const [key, value] of Object.entries(s.settings)) {
     if (dirty.has(key) || document.activeElement === sliders[key]?.input) continue;
     if (sliders[key]) setSlider(key, value);
-    else if (key === "awb") $(key).value = value;
-    else $(key).checked = value;
+    else if (["awb", "resolution", "focus_mode"].includes(key)) $(key).value = value;
+    else if ($(key)) $(key).checked = value;
   }
   if (updateMotion) {
     knownPosition = Number.isInteger(s.pan) && Number.isInteger(s.tilt);
@@ -101,15 +129,28 @@ function render(s, updateMotion = true) {
     }
   }
   const m = s.metadata;
+  const width = m.width || 640, height = m.height || 480;
+  if (s.ready) document.querySelector(".video-frame").style.aspectRatio = width + " / " + height;
   $("metadata").textContent = s.ready ? [
-    "640 × 480", "Sensor " + (m.fps ?? "–") + " fps",
+    width + " × " + height, "Stream " + (m.stream_fps ?? "–") + " fps", "Sensor " + (m.fps ?? "–") + " fps",
     "Exposure " + (m.exposure_ms ?? "–") + " ms",
     "Gain " + (m.gain ?? "–"),
     "WB R " + (m.red ?? "–") + " / B " + (m.blue ?? "–"),
   ].join(" · ") : "Camera not ready";
   $("save").disabled = !s.ready;
   $("download").setAttribute("aria-disabled", String(!s.ready));
-  enableManualImage(); updateMotionControls();
+  const lens = m.lens_position;
+  $("focus-status").textContent = caps.autofocus
+    ? [m.focus_state ? "AF: " + m.focus_state : "Select a focus mode",
+       lens == null ? "" : "Lens: " + lens + " D" + (lens === 0 ? " (infinity)" : " (~" + (1/lens).toFixed(2) + " m)")].filter(Boolean).join(" · ")
+    : "Autofocus not available";
+  $("hdr-info").textContent = caps.hdr
+    ? (s.settings.hdr ? "Sensor HDR enabled (up to 3 MP stills)." : "HDR improves highlight and shadow detail; reduces maximum still resolution.")
+    : "On-sensor HDR is not available.";
+  $("photo-size").textContent = caps.photo_size
+    ? caps.photo_size.join(" × ") + " (" + (caps.photo_size[0] * caps.photo_size[1] / 1e6).toFixed(1) + " MP)"
+    : "Full-resolution capture unavailable";
+  cameraButtons(); updateMotionControls();
 }
 async function poll() {
   const epoch = motionEpoch;
@@ -118,7 +159,7 @@ async function poll() {
     if (!response.ok) throw new Error("Status failed");
     render(await response.json(), epoch === motionEpoch && !motionBusy && !activeControl);
   } catch (error) {
-    connected = false; stopController();
+    connected = false; cameraReady = false; cameraButtons(); stopController();
     $("connection").textContent = "● Disconnected";
     $("connection").classList.remove("live");
     updateMotionControls();
@@ -260,7 +301,53 @@ document.addEventListener("visibilitychange", () => { if (document.hidden) stopC
 window.addEventListener("pagehide", () => stopController());
 
 $("awb").onchange = () => queueImage("awb", $("awb").value);
-for (const key of ["rotate", "auto_exposure"]) $(key).onchange = () => queueImage(key, $(key).checked);
+for (const key of ["rotate", "auto_exposure", "hdr"]) $(key).onchange = () => queueImage(key, $(key).checked);
+for (const key of ["resolution", "focus_mode"]) $(key).onchange = () => queueImage(key, $(key).value);
+$("focus-now").onclick = async () => {
+  try {
+    // Apply a just-selected focus mode before starting a single AF cycle.
+    clearTimeout(imageTimer);
+    while (imageSending) await new Promise(resolve => setTimeout(resolve, 30));
+    await flushImage();
+    render(await post("/api/focus", {}), false);
+    $("focus-status").textContent = "Autofocus requested…";
+  } catch (error) { $("focus-status").textContent = error.message; }
+};
+async function capturePhoto(save) {
+  if (localPhotoBusy || photoBusy || !cameraReady) return;
+  localPhotoBusy = true; cameraButtons();
+  $("photo-status").classList.remove("error");
+  $("photo-status").textContent = "Capturing full-resolution photo…";
+  try {
+    const response = await fetch("/api/photo", {
+      method: "POST", headers: {"Content-Type": "application/json", "X-Camera-Control": "1"},
+      body: JSON.stringify({save}),
+    });
+    if (!response.ok) {
+      const result = await response.json(); throw new Error(result.error || "Capture failed");
+    }
+    if (save) {
+      const result = await response.json();
+      $("photo-status").textContent = "Saved " + result.saved;
+    } else {
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = (response.headers.get("Content-Disposition") || "").match(/filename="([^"]+)"/)?.[1] || "camera-full.jpg";
+      document.body.append(link); link.click(); link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      $("photo-status").textContent = "Photo captured and download started.";
+    }
+  } catch (error) {
+    $("photo-status").classList.add("error");
+    $("photo-status").textContent = error.message;
+  } finally {
+    localPhotoBusy = false; cameraButtons();
+  }
+}
+$("photo-download").onclick = () => capturePhoto(false);
+$("photo-save").onclick = () => capturePhoto(true);
 $("move").onclick = () => absoluteMove("/api/move", {pan: Number(sliders.pan.input.value), tilt: Number(sliders.tilt.input.value)});
 $("center").onclick = () => absoluteMove("/api/move", {pan: 0, tilt: 0});
 $("release").onclick = () => absoluteMove("/api/release");
@@ -271,4 +358,4 @@ $("reset").onclick = async () => {
 };
 $("save").onclick = () => action("/api/save");
 $("reconnect").onclick = () => { $("feed").src = "/stream.mjpg?t=" + Date.now(); };
-enableManualImage(); updateMotionControls(); poll();
+cameraButtons(); updateMotionControls(); poll();

@@ -18,6 +18,7 @@
     <p class="camera-status" id="camera-status" role="status">Waiting for camera…</p>
   </section>
 
+  <div class="control-stack">
   <section class="motion card">
     <div class="section-title">
       <h2>Pan &amp; tilt</h2>
@@ -70,10 +71,43 @@
   <section class="tools card">
     <h2>Camera</h2>
     <div class="video-info" id="metadata">Waiting for camera…</div>
-    <div class="actions">
-      <a class="button" href="/snapshot.jpg" id="download">Download photo</a>
-      <button id="save" disabled>Save on Pi</button>
-      <button id="reconnect">Reconnect feed</button>
+    <p id="camera-model" class="hint"></p>
+    <div class="control"><label for="resolution">Live video</label>
+      <select id="resolution" disabled>
+        <option value="640x480">640 × 480 (SD)</option>
+        <option value="1280x720">1280 × 720 (HD)</option>
+        <option value="1920x1080">1920 × 1080 (Full HD)</option>
+      </select>
+    </div>
+    <label class="control"><span>Sensor HDR</span><input type="checkbox" id="hdr" disabled></label>
+    <p id="hdr-info" class="hint"></p>
+    <p id="mode-error" role="status"></p>
+    <div class="camera-subsection">
+      <h3>Focus</h3>
+      <div class="control"><label for="focus_mode">Focus mode</label>
+        <select id="focus_mode" disabled><option value="Continuous">Continuous AF</option><option value="Auto">Single AF</option><option value="Manual">Manual</option></select>
+      </div>
+      <div id="focus-slider"></div>
+      <button id="focus-now" disabled>Focus now</button>
+      <p id="focus-status" class="hint">Checking camera capabilities…</p>
+    </div>
+    <div class="camera-subsection">
+      <h3>Full-resolution photo</h3>
+      <p id="photo-size" class="hint">Checking camera capabilities…</p>
+      <div class="actions">
+        <button class="primary" id="photo-download" disabled>Capture &amp; download</button>
+        <button id="photo-save" disabled>Capture &amp; save on Pi</button>
+      </div>
+      <p id="photo-status" role="status" aria-live="polite"></p>
+      <p class="hint">The live preview briefly pauses during capture.</p>
+    </div>
+    <div class="camera-subsection">
+      <h3>Current preview</h3>
+      <div class="actions">
+        <a class="button" href="/snapshot.jpg" id="download">Download frame</a>
+        <button id="save" disabled>Save frame on Pi</button>
+        <button id="reconnect">Reconnect feed</button>
+      </div>
     </div>
   </section>
 
@@ -92,6 +126,7 @@
     <label class="control"><span>Automatic exposure</span><input type="checkbox" id="auto_exposure" checked></label>
     <div id="exposure-sliders"></div>
   </section>
+  </div>
 </main>
 <footer id="message" role="status" aria-live="polite"></footer>
 </body>

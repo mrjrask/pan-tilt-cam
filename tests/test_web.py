@@ -68,6 +68,32 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.rig.settings, DEFAULTS)
         self.assertTrue(self.rig.settings["rotate"])
 
+    def test_camera_features(self):
+        self.assertEqual(self.request("POST", "/api/image", {"hdr": True})[0], 400)
+        self.assertEqual(self.request("POST", "/api/image", {"focus_mode": "Manual"})[0], 400)
+        self.rig.capabilities.update(autofocus=True, single_focus=True, lens=[0, 10, 1],
+                                     hdr=True, photo_size=[4608, 2592])
+        self.rig.frame = b"sample-jpeg"
+        self.assertEqual(self.request("POST", "/api/image", {"resolution": "4k"})[0], 400)
+        self.assertEqual(self.request("POST", "/api/image", {"resolution": "1920x1080",
+                         "hdr": True, "focus_mode": "Manual", "lens_position": 15})[0], 200)
+        self.assertEqual(self.rig.settings["lens_position"], 10)
+        self.assertEqual(self.request("POST", "/api/focus", {})[0], 400)
+        self.assertEqual(self.request("POST", "/api/image", {"focus_mode": "Auto"})[0], 200)
+        self.assertEqual(self.request("POST", "/api/focus", {})[0], 200)
+        self.assertTrue(self.rig.focus_pending)
+        self.rig.full_photo = Mock(return_value=b"full-resolution-jpeg")
+        self.rig.save = Mock(return_value="/home/pi/Pictures/photo.jpg")
+        self.assertEqual(self.request("POST", "/api/photo", {"save": False}, auth=False)[0], 401)
+        self.assertEqual(self.request("POST", "/api/photo", {"save": False}, control=False)[0], 403)
+        self.assertEqual(self.request("POST", "/api/photo", {"save": 1})[0], 400)
+        self.rig.full_photo.assert_not_called()
+        self.assertEqual(self.request("POST", "/api/photo", {"save": False}), (200, b"full-resolution-jpeg"))
+        status, body = self.request("POST", "/api/photo", {"save": True})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["saved"], "/home/pi/Pictures/photo.jpg")
+        self.rig.save.assert_called_once_with(b"full-resolution-jpeg", full=True)
+
     def test_jog(self):
         # Unknown startup position must not cause an unexpected centering move.
         self.assertEqual(self.request("POST", "/api/jog", {"pan": 1, "tilt": 0})[0], 503)

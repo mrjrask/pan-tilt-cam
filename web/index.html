@@ -1,6 +1,98 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Camera &amp; Pan-Tilt</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head><body>
-<header><h1>Camera &amp; Pan-Tilt</h1><span id="connection" class="status">Connecting…</span></header>
-<main><section class="video card"><div class="video-frame"><img id="feed" src="/stream.mjpg" alt="Live camera"></div><div class="video-info" id="metadata">Waiting for camera…</div><div class="actions"><a class="button" href="/snapshot.jpg">Download photo</a><button id="save">Save on Pi</button><button id="reconnect">Reconnect feed</button></div><p id="camera-status" role="status"></p></section>
-<section class="card"><h2>Pan &amp; tilt</h2><div id="motion-sliders"></div><div class="actions"><button class="primary" id="move" disabled>Move to angles</button><button id="center" disabled>Center</button><button id="release">Release servos</button></div><p id="servo-status" role="status">No movement commanded.</p><p class="hint">Check cable slack before moving. Support the assembly before releasing servos.</p></section>
-<section class="card"><h2>Image adjustments</h2><div id="image-sliders"></div><div class="control"><label for="rotate">Rotate preview 180°</label><input type="checkbox" id="rotate"></div><button id="reset">Reset image settings</button><p id="control-error" role="status"></p></section>
-<section class="card"><h2>White balance &amp; exposure</h2><div class="control"><label for="awb">White balance</label><select id="awb"><option>Auto</option><option>Tungsten</option><option>Fluorescent</option><option>Indoor</option><option>Daylight</option><option>Cloudy</option><option>Manual</option></select></div><div id="wb-sliders"></div><div class="control"><label for="auto_exposure">Automatic exposure</label><input type="checkbox" id="auto_exposure"></div><div id="exposure-sliders"></div></section></main><footer id="message" role="status" aria-live="polite"></footer></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>Camera &amp; Pan-Tilt</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+<header>
+  <h1>Camera &amp; Pan-Tilt</h1>
+  <span id="connection" class="status">Connecting…</span>
+</header>
+<main>
+  <section class="video card" aria-label="Live camera">
+    <div class="video-frame"><img id="feed" src="/stream.mjpg" alt="Live camera"></div>
+    <p class="camera-status" id="camera-status" role="status">Waiting for camera…</p>
+  </section>
+
+  <section class="motion card">
+    <div class="section-title">
+      <h2>Pan &amp; tilt</h2>
+      <span class="position" id="position">P —° · T —°</span>
+    </div>
+    <div class="controller">
+      <div class="joystick-wrap">
+        <div id="joystick" role="group" tabindex="0" aria-label="Live joystick; drag or use arrow keys" aria-describedby="controller-help" aria-disabled="true">
+          <span class="direction up" aria-hidden="true">↑</span>
+          <span class="direction left" aria-hidden="true">←</span>
+          <span class="direction right" aria-hidden="true">→</span>
+          <span class="direction down" aria-hidden="true">↓</span>
+          <span id="knob" aria-hidden="true"></span>
+        </div>
+        <span class="hint">Drag to steer</span>
+      </div>
+      <div class="controller-side">
+        <div class="dpad" aria-label="Direction buttons">
+          <button class="dir-button dir-up" data-pan="0" data-tilt="1" aria-label="Tilt up" disabled>↑</button>
+          <button class="dir-button dir-left" data-pan="-1" data-tilt="0" aria-label="Pan left" disabled>←</button>
+          <button class="dir-button dir-right" data-pan="1" data-tilt="0" aria-label="Pan right" disabled>→</button>
+          <button class="dir-button dir-down" data-pan="0" data-tilt="-1" aria-label="Tilt down" disabled>↓</button>
+        </div>
+        <label class="speed-label" for="speed">Speed</label>
+        <select id="speed">
+          <option value="1">Slow</option>
+          <option value="2" selected>Normal</option>
+          <option value="4">Fast</option>
+        </select>
+      </div>
+    </div>
+    <p class="hint" id="controller-help">Center or move to a known angle first. Hold a direction or drag the joystick; release to stop.</p>
+    <div class="invert-options">
+      <label><input type="checkbox" id="invert-pan"> Reverse pan</label>
+      <label><input type="checkbox" id="invert-tilt"> Reverse tilt</label>
+    </div>
+    <div class="actions">
+      <button class="primary" id="center" disabled>Center</button>
+      <button id="release" disabled>Release servos</button>
+    </div>
+    <p id="servo-status" class="hint">No movement commanded.</p>
+    <details class="manual" id="manual-angles">
+      <summary>Manual angle controls</summary>
+      <div id="motion-sliders"></div>
+      <button class="primary" id="move" disabled>Move to angles</button>
+    </details>
+    <p class="hint safety">Check cable slack. Support the assembly before releasing servo drive.</p>
+  </section>
+
+  <section class="tools card">
+    <h2>Camera</h2>
+    <div class="video-info" id="metadata">Waiting for camera…</div>
+    <div class="actions">
+      <a class="button" href="/snapshot.jpg" id="download">Download photo</a>
+      <button id="save" disabled>Save on Pi</button>
+      <button id="reconnect">Reconnect feed</button>
+    </div>
+  </section>
+
+  <section class="image-controls card">
+    <h2>Image adjustments</h2>
+    <div id="image-sliders"></div>
+    <label class="control"><span>Rotate preview 180°</span><input type="checkbox" id="rotate" checked></label>
+    <button id="reset">Reset image settings</button>
+    <p id="control-error" role="status"></p>
+  </section>
+
+  <section class="white-balance card">
+    <h2>White balance &amp; exposure</h2>
+    <div class="control"><label for="awb">White balance</label><select id="awb"><option>Auto</option><option>Tungsten</option><option>Fluorescent</option><option>Indoor</option><option>Daylight</option><option>Cloudy</option><option>Manual</option></select></div>
+    <div id="wb-sliders"></div>
+    <label class="control"><span>Automatic exposure</span><input type="checkbox" id="auto_exposure" checked></label>
+    <div id="exposure-sliders"></div>
+  </section>
+</main>
+<footer id="message" role="status" aria-live="polite"></footer>
+</body>
+</html>

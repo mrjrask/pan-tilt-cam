@@ -36,6 +36,7 @@ jobs:
         run: |
           bash -n install.sh
           bash -n uninstall.sh
+          bash -n update.sh
 
   installer-lifecycle:
     name: Installer and Uninstaller
@@ -62,3 +63,35 @@ jobs:
         run: python tests/test_web.py
       - name: Validate browser JavaScript
         run: node --check web/app.js
+
+  updater:
+    name: Application Update and Rollback
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Test Git update, restart and rollback without dependency changes
+        run: python tests/test_updater.py
+
+  responsive-browser:
+    name: Responsive Browser Controls
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install browser test tools
+        run: |
+          python -m pip install playwright Pillow
+          if command -v google-chrome; then
+            echo "CHROMIUM_PATH=$(command -v google-chrome)" >> "$GITHUB_ENV"
+          else
+            python -m playwright install --with-deps chromium
+          fi
+      - name: Test phone, tablet and desktop layout and controls
+        run: python tests/test_browser.py

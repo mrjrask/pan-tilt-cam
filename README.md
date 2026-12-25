@@ -1,6 +1,6 @@
 # Camera & Pan-Tilt
 
-Headless LAN web application for Raspberry Pi OS, a CSI camera and the Pimoroni Pan-Tilt HAT. View a shared 640×480 MJPEG stream and control brightness, contrast, saturation, sharpness, white balance, manual exposure/gain, green tint correction, image rotation, pan and tilt from a browser. Download a photo or save it to the Pi's Pictures directory.
+Headless LAN web application for Raspberry Pi OS, a CSI camera and the Pimoroni Pan-Tilt HAT. View a shared 640×480 MJPEG stream and control brightness, contrast, saturation, sharpness, white balance, manual exposure/gain, green tint correction, image rotation, pan and tilt from a browser. Rotation defaults to 180 degrees. Download a photo or save it to the Pi's Pictures directory.
 
 ## Install or upgrade
 
@@ -10,11 +10,23 @@ Close the old desktop application if it is running. On the Pi as your regular us
     cd pan-tilt-cam
     bash install.sh
 
-If you already cloned the repository, run:
+If you already installed the web service, fetch the new updater once:
 
     cd ~/pan-tilt-cam
-    git pull
-    bash install.sh
+    git pull --ff-only
+    bash update.sh
+
+For later updates, simply run:
+
+    cd ~/pan-tilt-cam
+    bash update.sh
+
+The updater pulls a fast-forward Git update, stages only the web application files,
+checks Python syntax using the existing environment, and restarts the installed service.
+It preserves the virtual environment, APT/pip dependencies, credentials, configuration,
+and photos. It refuses to overwrite tracked local Git changes and attempts to restore
+the previous application files if deployment or service restart fails. Run the installer
+instead if the service has not been installed yet or dependencies need updating.
 
 The installer manages APT, I2C, a dedicated Python virtual environment, Picamera2/Pimoroni dependencies, and a systemd user service enabled at boot via loginctl lingering. It replaces the installer-managed desktop shortcut, preserves existing web credentials on upgrades, and prints the LAN addresses and login details. No desktop session is required. If I2C is not ready, reboot.
 
@@ -38,7 +50,17 @@ Use a different port or servo limit:
 
 The default servo limit is ±45 degrees. Expand only after checking cable travel and mounting clearance. No movement occurs at startup; angles shown after motion are commanded positions, not sensor measurements. Support the camera before releasing servo drive. The application retries camera startup every five seconds if unavailable.
 
-The preview's green correction and rotation are software adjustments; the saved/downloaded JPEG includes them. Image settings reset when the server restarts.
+### Live controller
+
+Center or set manual angles once after startup or after releasing the servos.
+Drag the joystick or hold one of the direction buttons to move continuously in bounded
+steps; let go to stop. Desktop users can focus the joystick and use the arrow keys.
+Choose Slow, Normal or Fast, and reverse either axis if the mounting orientation
+requires it. The manual angle sliders are still available under **Manual angle controls**.
+The server clamps every incremental command to the configured servo travel limit.
+A lost connection cannot leave a sustained server-side move running.
+
+The preview's green correction and 180° rotation are software adjustments; the saved/downloaded JPEG includes them. Rotation is on by default and can be toggled in Image adjustments. Image settings reset to their defaults when the server restarts.
 
 Recreate the virtual environment if necessary:
 
@@ -52,4 +74,4 @@ Use --yes to skip the confirmation. This removes the installed service, app, cre
 
 ## CI
 
-GitHub-hosted Linux runners validate Python and Bash syntax, installer lifecycle with mocked dependencies, and authenticated HTTP API, synthetic MJPEG streaming, control range checks and JavaScript syntax. Physical camera/servo operation must still be tested on the Pi.
+GitHub-hosted Linux runners validate Python and Bash syntax, installer lifecycle with mocked dependencies, and authenticated HTTP API, synthetic MJPEG streaming, control range checks JavaScript syntax, updater deployment and rollback, and responsive Chromium controls across phone, tablet, and desktop sizes. Physical camera/servo operation must still be tested on the Pi.

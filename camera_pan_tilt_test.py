@@ -1,290 +1,401 @@
 #!/usr/bin/env python3
-"""Desktop test panel for a Raspberry Pi CSI camera and Pimoroni Pan-Tilt HAT."""
-
+"""Private LAN camera and Pimoroni Pan-Tilt HAT web controller."""
 import argparse
-import tkinter as tk
-from tkinter import ttk, messagebox
-from pathlib import Path
+import base64
+import hmac
+import io
+import ipaddress
+import json
+import math
+import signal
+import threading
 from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
 
-from PIL import Image, ImageTk, ImageOps
-from picamera2 import Picamera2
-from libcamera import controls
+DEFAULTS = dict(brightness=0.0, contrast=1.0, saturation=1.0, sharpness=1.0,
+                tint=1.0, awb="Auto", red=1.5, blue=1.5, auto_exposure=True,
+                exposure_ms=10.0, gain=1.0, rotate=False)
+RANGES = dict(brightness=(-1, 1), contrast=(0, 3), saturation=(0, 3),
+              sharpness=(0, 4), tint=(.5, 2), red=(.1, 4), blue=(.1, 4),
+              exposure_ms=(.1, 33), gain=(1, 8))
+AWB = ("Auto", "Tungsten", "Fluorescent", "Indoor", "Daylight", "Cloudy", "Manual")
+LAN = tuple(ipaddress.ip_network(net) for net in
+            ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 
-try:
-    import pantilthat
-except ImportError:
-    pantilthat = None
-
-parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--limit", type=int, choices=range(5, 91), default=45,
-                    metavar="5-90", help="maximum pan/tilt travel in degrees")
-args = parser.parse_args()
-
-root = tk.Tk()
-root.title("Camera & Pan-Tilt Test")
-root.columnconfigure(0, weight=1)
-root.rowconfigure(0, weight=1)
-camera = None
-try:
-    camera = Picamera2()
-    camera.configure(camera.create_preview_configuration(
-        main={"size": (640, 480), "format": "BGR888"}))
-    camera.start()
-except Exception as exc:
-    if camera:
-        camera.close()
-    messagebox.showerror("Camera error", str(exc))
-    root.destroy()
-    raise SystemExit(1)
-
-supported = camera.camera_controls
-latest_image = None
-pending = None
-closing = False
-servo_used = False
-
-layout = ttk.Frame(root, padding=10)
-layout.grid(sticky="nsew")
-layout.columnconfigure(0, weight=1)
-layout.rowconfigure(0, weight=1)
-left = ttk.Frame(layout)
-left.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
-right = ttk.Frame(layout)
-right.grid(row=0, column=1, sticky="ns")
-preview = ttk.Label(left, anchor="center")
-preview.pack(fill="both", expand=True)
-metadata = tk.StringVar(value="Waiting for camera...")
-ttk.Label(left, textvariable=metadata, wraplength=640).pack(pady=5)
-status = tk.StringVar(value="Ready. Servos have not been moved.")
-ttk.Label(layout, textvariable=status, wraplength=950).grid(
-    row=1, column=0, columnspan=2, sticky="w", pady=(6, 0))
-
-def scale(parent, label, low, high, initial, step, callback=None):
-    variable = tk.DoubleVar(value=initial)
-    widget = tk.Scale(parent, label=label, from_=low, to=high,
-                      resolution=step, orient="horizontal", length=260,
-                      variable=variable, command=callback)
-    widget.pack(fill="x")
-    return variable, widget
-
-def bounds(name, low, high, initial):
-    if name in supported:
-        actual_low, actual_high, _ = supported[name]
-        low = max(low, float(actual_low))
-        high = min(high, float(actual_high))
-        if high < low:
-            low, high = float(actual_low), float(actual_high)
-    return low, high, min(high, max(low, initial))
-
-def queue_camera(*_):
-    global pending
-    if closing:
-        return
-    if pending is not None:
-        root.after_cancel(pending)
-    pending = root.after(100, apply_camera)
-
-def apply_camera():
-    global pending
-    pending = None
-    auto = awb.get() != "Manual"
-    values = {name: var.get() for name, (var, _) in image_controls.items()}
-    values["AwbEnable"] = auto
-    if auto:
-        values["AwbMode"] = getattr(controls.AwbModeEnum, awb.get())
-    else:
-        values["ColourGains"] = (red.get(), blue.get())
-    values["AeEnable"] = auto_exposure.get()
-    if not auto_exposure.get():
-        values["ExposureTime"] = round(exposure.get() * 1000)
-        values["AnalogueGain"] = gain.get()
-    values = {k: v for k, v in values.items() if k in supported}
-    for widget, enabled in [
-        (red_widget, not auto and "ColourGains" in supported),
-        (blue_widget, not auto and "ColourGains" in supported),
-        (exposure_widget, not auto_exposure.get() and "ExposureTime" in supported),
-        (gain_widget, not auto_exposure.get() and "AnalogueGain" in supported),
-    ]:
-        widget.configure(state="normal" if enabled else "disabled")
+def allowed_address(address):
     try:
-        camera.set_controls(values)
-    except Exception as exc:
-        status.set(f"Camera control error: {exc}")
+        return any(ipaddress.ip_address(address) in net for net in LAN)
+    except ValueError:
+        return False
 
-camera_box = ttk.LabelFrame(right, text="Camera adjustments", padding=6)
-camera_box.pack(fill="x")
-image_controls = {}
-defaults = {"Brightness": 0.0, "Contrast": 1.0,
-            "Saturation": 1.0, "Sharpness": 1.0}
-for name, low, high in [
-    ("Brightness", -1, 1), ("Contrast", 0, 3),
-    ("Saturation", 0, 3), ("Sharpness", 0, 4),
-]:
-    lo, hi, initial = bounds(name, low, high, defaults[name])
-    var, widget = scale(camera_box, name, lo, hi, initial, 0.05, queue_camera)
-    image_controls[name] = (var, widget)
-    if name not in supported:
-        widget.configure(state="disabled")
+def validate_image(data):
+    if not isinstance(data, dict) or not data:
+        raise ValueError("Supply at least one image setting.")
+    for key, val in data.items():
+        if key in RANGES:
+            low, high = RANGES[key]
+            if type(val) not in (int, float) or not math.isfinite(val) or not low <= val <= high:
+                raise ValueError(f"{key} must be between {low} and {high}.")
+        elif key in ("auto_exposure", "rotate") and type(val) is bool:
+            pass
+        elif key == "awb" and val in AWB:
+            pass
+        else:
+            raise ValueError(f"Invalid setting: {key}.")
+    return data
 
-# Software green-channel correction, independent of the camera's AWB.
-tint, _ = scale(camera_box, "Green tint correction (preview)", 0.5, 2, 1, 0.05)
+def validate_angles(data, limit):
+    if not isinstance(data, dict) or set(data) != {"pan", "tilt"}:
+        raise ValueError("Supply pan and tilt angles.")
+    for val in data.values():
+        if type(val) is not int or not -limit <= val <= limit:
+            raise ValueError(f"Angles must be integers from {-limit} to {limit}.")
+    return data["pan"], data["tilt"]
 
-wb_box = ttk.LabelFrame(left, text="White balance / exposure", padding=6)
-wb_box.pack(fill="x")
-wb_row = ttk.Frame(wb_box)
-wb_row.pack(fill="x")
-awb = tk.StringVar(value="Auto")
-ttk.Label(wb_row, text="White balance:").pack(side="left")
-awb_modes = [name for name in
-             ("Auto", "Tungsten", "Fluorescent", "Indoor", "Daylight", "Cloudy")
-             if hasattr(controls.AwbModeEnum, name)] + ["Manual"]
-choice = ttk.Combobox(wb_row, values=awb_modes, textvariable=awb,
-                      state="readonly", width=14)
-choice.pack(side="left", padx=5)
-choice.bind("<<ComboboxSelected>>", queue_camera)
-auto_exposure = tk.BooleanVar(value=True)
-ttk.Checkbutton(wb_row, text="Auto exposure", variable=auto_exposure,
-                command=queue_camera).pack(side="right")
-manual = ttk.Frame(wb_box)
-manual.pack(fill="x")
-wb_sliders = ttk.Frame(manual)
-wb_sliders.pack(side="left", fill="x", expand=True)
-ae_sliders = ttk.Frame(manual)
-ae_sliders.pack(side="left", fill="x", expand=True)
-red, red_widget = scale(wb_sliders, "Red gain", 0.1, 4, 1.5, 0.05, queue_camera)
-blue, blue_widget = scale(wb_sliders, "Blue gain", 0.1, 4, 1.5, 0.05, queue_camera)
-lo, hi, initial = bounds("ExposureTime", 100, 33000, 10000)
-exposure, exposure_widget = scale(ae_sliders, "Exposure (ms)", lo/1000,
-                                  hi/1000, initial/1000, 0.1, queue_camera)
-lo, hi, initial = bounds("AnalogueGain", 1, 8, 1)
-gain, gain_widget = scale(ae_sliders, "Analogue gain", lo, hi, initial,
-                          0.1, queue_camera)
+class Rig:
+    def __init__(self, limit=45):
+        self.limit = limit
+        self.cv = threading.Condition()
+        self.servo_lock = threading.Lock()
+        self.stop = threading.Event()
+        self.settings = DEFAULTS.copy()
+        self.revision = 0
+        self.frame = None
+        self.sequence = 0
+        self.camera_status = "Starting camera..."
+        self.control_error = ""
+        self.metadata = {}
+        self.servo_status = "Servos not moved."
+        self.pan = self.tilt = None
+        self.servo = None
+        self.worker = None
 
-hat_box = ttk.LabelFrame(right, text=f"Pan-Tilt HAT (±{args.limit}°)", padding=6)
-hat_box.pack(fill="x", pady=(6, 0))
-pan, _ = scale(hat_box, "Pan (degrees)", -args.limit, args.limit, 0, 1)
-tilt, _ = scale(hat_box, "Tilt (degrees)", -args.limit, args.limit, 0, 1)
+    def start(self):
+        self.worker = threading.Thread(target=self.capture_loop, daemon=True)
+        self.worker.start()
 
-def move():
-    global servo_used
-    if pantilthat is None:
-        status.set("Pan-Tilt library missing. Install pantilthat in your virtual environment.")
-        return
-    try:
-        servo_used = True
-        pantilthat.pan(round(pan.get()))
-        pantilthat.tilt(round(tilt.get()))
-        status.set(f"Commanded pan {pan.get():.0f}°, tilt {tilt.get():.0f}°.")
-    except Exception as exc:
-        status.set(f"Pan-Tilt error: {exc}. Check I2C, HAT and power.")
+    def status(self):
+        with self.cv:
+            return dict(settings=self.settings.copy(), metadata=self.metadata.copy(),
+                        camera=self.camera_status, control_error=self.control_error,
+                        servo=self.servo_status, pan=self.pan, tilt=self.tilt,
+                        limit=self.limit, ready=self.frame is not None)
 
-def center():
-    pan.set(0)
-    tilt.set(0)
-    move()
+    def update(self, data):
+        values = validate_image(data)
+        with self.cv:
+            self.settings.update(values)
+            self.revision += 1
 
-def release():
-    if pantilthat is None:
-        return
-    errors = []
-    for index in (1, 2):
-        try:
-            pantilthat.servo_enable(index, False)
-        except Exception as exc:
-            errors.append(str(exc))
-    status.set("Servo drive released." if not errors else
-               "Servo release error: " + "; ".join(errors))
+    def move(self, data):
+        pan, tilt = validate_angles(data, self.limit)
+        with self.servo_lock:
+            try:
+                if self.servo is None:
+                    import pantilthat
+                    self.servo = pantilthat
+                self.servo.pan(pan)
+                with self.cv:
+                    self.pan = pan
+                self.servo.tilt(tilt)
+                with self.cv:
+                    self.tilt = tilt
+                    self.servo_status = f"Commanded pan {pan}°, tilt {tilt}°."
+            except Exception as exc:
+                with self.cv:
+                    self.servo_status = f"Pan-Tilt error: {exc}"
+                raise RuntimeError(self.servo_status) from exc
 
-ttk.Button(hat_box, text="Move to angles", command=move).pack(fill="x")
-buttons = ttk.Frame(hat_box)
-buttons.pack(fill="x", pady=4)
-ttk.Button(buttons, text="Center", command=center).pack(side="left", expand=True, fill="x")
-ttk.Button(buttons, text="Release servos", command=release).pack(side="left", expand=True, fill="x")
-ttk.Label(hat_box, text="Check ribbon-cable slack before moving.",
-          wraplength=260).pack()
+    def release(self):
+        with self.servo_lock:
+            if self.servo is None:
+                return
+            errors = []
+            for channel in (1, 2):
+                try:
+                    self.servo.servo_enable(channel, False)
+                except Exception as exc:
+                    errors.append(str(exc))
+            with self.cv:
+                self.servo_status = ("Servo release error: " + "; ".join(errors)
+                                     if errors else "Servo drive released.")
+            if errors:
+                raise RuntimeError(self.servo_status)
 
-def reset():
-    for name, (var, _) in image_controls.items():
-        lo, hi, initial = bounds(name, -1 if name == "Brightness" else 0,
-                                 1 if name == "Brightness" else 4, defaults[name])
-        var.set(initial)
-    tint.set(1)
-    awb.set("Auto")
-    auto_exposure.set(True)
-    red.set(1.5)
-    blue.set(1.5)
-    exposure.set(bounds("ExposureTime", 100, 33000, 10000)[2] / 1000)
-    gain.set(bounds("AnalogueGain", 1, 8, 1)[2])
-    flip.set(False)
-    queue_camera()
-    status.set("Image controls reset; servo positions unchanged.")
+    def next_frame(self, seq):
+        with self.cv:
+            self.cv.wait_for(lambda: self.sequence != seq or self.stop.is_set(), timeout=5)
+            return (self.sequence, self.frame) if self.sequence != seq else (seq, None)
 
-def snapshot():
-    if latest_image is None:
-        return
-    try:
+    def snapshot(self):
+        with self.cv:
+            return self.frame
+
+    def save(self):
+        frame = self.snapshot()
+        if frame is None:
+            raise RuntimeError("Camera has not provided a frame yet.")
         folder = Path.home() / "Pictures"
         folder.mkdir(exist_ok=True)
         path = folder / f"camera-test-{datetime.now():%Y%m%d-%H%M%S-%f}.jpg"
-        latest_image.save(path, quality=95)
-        status.set(f"Saved {path}")
-    except Exception as exc:
-        status.set(f"Snapshot error: {exc}")
+        path.write_bytes(frame)
+        return str(path)
 
-bottom = ttk.Frame(right)
-bottom.pack(fill="x", pady=6)
-flip = tk.BooleanVar(value=False)
-ttk.Checkbutton(bottom, text="Rotate preview 180°", variable=flip).pack(anchor="w")
-ttk.Button(bottom, text="Reset image controls", command=reset).pack(fill="x")
-ttk.Button(bottom, text="Save preview photo", command=snapshot).pack(fill="x")
+    @staticmethod
+    def native_controls(camera, s, controls):
+        values = dict(Brightness=s["brightness"], Contrast=s["contrast"],
+                      Saturation=s["saturation"], Sharpness=s["sharpness"],
+                      AwbEnable=s["awb"] != "Manual", AeEnable=s["auto_exposure"])
+        if s["awb"] == "Manual":
+            values["ColourGains"] = (s["red"], s["blue"])
+        else:
+            values["AwbMode"] = getattr(controls.AwbModeEnum, s["awb"])
+        if not s["auto_exposure"]:
+            values.update(ExposureTime=round(s["exposure_ms"] * 1000), AnalogueGain=s["gain"])
+        supported = camera.camera_controls
+        for name in ("Brightness", "Contrast", "Saturation", "Sharpness", "ExposureTime", "AnalogueGain"):
+            if name in values and name in supported:
+                low, high, _ = supported[name]
+                values[name] = min(high, max(low, values[name]))
+        return {key: value for key, value in values.items() if key in supported}
 
-def refresh():
-    global latest_image
-    if closing:
-        return
-    try:
-        request = camera.capture_request()
+    def capture_loop(self):
+        while not self.stop.is_set():
+            camera = None
+            try:
+                from picamera2 import Picamera2
+                from libcamera import controls
+                from PIL import Image, ImageOps
+                camera = Picamera2()
+                camera.configure(camera.create_preview_configuration(
+                    main={"size": (640, 480), "format": "BGR888"}))
+                camera.start()
+                applied = -1
+                while not self.stop.is_set():
+                    with self.cv:
+                        s, revision = self.settings.copy(), self.revision
+                    if revision != applied:
+                        try:
+                            camera.set_controls(self.native_controls(camera, s, controls))
+                            with self.cv:
+                                self.control_error = ""
+                        except Exception as exc:
+                            with self.cv:
+                                self.control_error = str(exc)
+                        applied = revision
+                    request = camera.capture_request()
+                    try:
+                        image = Image.fromarray(request.make_array("main")).copy()
+                        info = request.get_metadata()
+                    finally:
+                        request.release()
+                    if s["tint"] != 1:
+                        r, g, b = image.split()
+                        g = g.point([min(255, round(i*s["tint"])) for i in range(256)])
+                        image = Image.merge("RGB", (r, g, b))
+                    if s["rotate"]:
+                        image = ImageOps.flip(ImageOps.mirror(image))
+                    out = io.BytesIO()
+                    image.save(out, format="JPEG", quality=82)
+                    duration = info.get("FrameDuration", 0)
+                    gains = info.get("ColourGains", (0, 0))
+                    with self.cv:
+                        self.frame = out.getvalue()
+                        self.sequence += 1
+                        self.metadata = dict(fps=round(1e6/duration, 1) if duration else 0,
+                            exposure_ms=round(info.get("ExposureTime", 0)/1000, 2),
+                            gain=round(info.get("AnalogueGain", 0), 2),
+                            red=round(gains[0], 2), blue=round(gains[1], 2))
+                        self.camera_status = "Live"
+                        self.cv.notify_all()
+                    self.stop.wait(.045)
+            except Exception as exc:
+                with self.cv:
+                    self.camera_status = f"Camera unavailable: {exc}"
+                    self.frame, self.metadata = None, {}
+                    self.sequence += 1
+                    self.cv.notify_all()
+            finally:
+                if camera is not None:
+                    try:
+                        camera.stop()
+                    except Exception:
+                        pass
+                    try:
+                        camera.close()
+                    except Exception:
+                        pass
+            self.stop.wait(5)
+
+    def close(self):
+        self.stop.set()
+        with self.cv:
+            self.cv.notify_all()
+        if self.worker:
+            self.worker.join(5)
         try:
-            image = Image.fromarray(request.make_array("main")).copy()
-            info = request.get_metadata()
+            self.release()
+        except RuntimeError:
+            pass
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, address, rig, password, web_dir):
+        super().__init__(address, Handler)
+        self.rig = rig
+        self.credentials = "Basic " + base64.b64encode(f"camera:{password}".encode()).decode()
+        self.web_dir = Path(web_dir)
+        self.stream_slots = threading.BoundedSemaphore(4)
+
+    def get_request(self):
+        conn, addr = super().get_request()
+        conn.settimeout(15)
+        return conn, addr
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "PanTiltCam"
+    sys_version = ""
+
+    def respond(self, status, body, content_type, extra=()):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        for key, value in extra:
+            self.send_header(key, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def report(self, status, data):
+        self.respond(status, json.dumps(data).encode(), "application/json")
+
+    def authorized(self):
+        if not allowed_address(self.client_address[0]):
+            self.report(403, {"error": "Private IPv4 LAN access only."})
+            return False
+        supplied = self.headers.get("Authorization", "")
+        if not hmac.compare_digest(supplied.encode(), self.server.credentials.encode()):
+            self.respond(401, b"Authentication required", "text/plain",
+                         (("WWW-Authenticate", 'Basic realm="Camera and Pan-Tilt"'),))
+            return False
+        return True
+
+    def do_GET(self):
+        if not self.authorized():
+            return
+        path = urlsplit(self.path).path
+        rig = self.server.rig
+        if path in ("/", "/app.js", "/style.css"):
+            name, kind = {
+                "/": ("index.html", "text/html; charset=utf-8"),
+                "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+                "/style.css": ("style.css", "text/css; charset=utf-8"),
+            }[path]
+            self.respond(200, (self.server.web_dir/name).read_bytes(), kind,
+                         (("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'"),))
+        elif path == "/api/status":
+            self.report(200, rig.status())
+        elif path == "/snapshot.jpg":
+            frame = rig.snapshot()
+            if frame is None:
+                self.report(503, {"error": "Camera is not ready."})
+            else:
+                self.respond(200, frame, "image/jpeg",
+                    (("Content-Disposition", f'attachment; filename="camera-test-{datetime.now():%Y%m%d-%H%M%S}.jpg"'),))
+        elif path == "/stream.mjpg":
+            self.stream()
+        else:
+            self.report(404, {"error": "Not found."})
+
+    def stream(self):
+        if not self.server.stream_slots.acquire(blocking=False):
+            self.report(503, {"error": "Maximum of four live viewers reached."})
+            return
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            sequence = -1
+            while not self.server.rig.stop.is_set():
+                sequence, frame = self.server.rig.next_frame(sequence)
+                if frame:
+                    self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\n"
+                                     + f"Content-Length: {len(frame)}\r\n\r\n".encode()
+                                     + frame + b"\r\n")
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            pass
         finally:
-            request.release()
-        if tint.get() != 1:
-            r, g, b = image.split()
-            g = g.point([min(255, round(i * tint.get())) for i in range(256)])
-            image = Image.merge("RGB", (r, g, b))
-        if flip.get():
-            image = ImageOps.flip(ImageOps.mirror(image))
-        latest_image = image
-        shown = ImageTk.PhotoImage(image.resize((480, 360), Image.Resampling.LANCZOS))
-        preview.configure(image=shown)
-        preview.image = shown
-        duration = info.get("FrameDuration", 0)
-        gains = info.get("ColourGains", (0, 0))
-        metadata.set(
-            f"640×480 | {1e6/duration if duration else 0:.1f} fps (sensor) | "
-            f"Exposure {info.get('ExposureTime', 0)/1000:.1f} ms | "
-            f"Gain {info.get('AnalogueGain', 0):.2f} | "
-            f"WB R {gains[0]:.2f}, B {gains[1]:.2f}")
-    except Exception as exc:
-        status.set(f"Preview error: {exc}")
-    root.after(40, refresh)
+            self.server.stream_slots.release()
 
-def close():
-    global closing
-    closing = True
-    if pending is not None:
-        root.after_cancel(pending)
-    if servo_used:
-        release()
+    def do_POST(self):
+        if not self.authorized():
+            return
+        if (self.headers.get("X-Camera-Control") != "1" or
+                self.headers.get_content_type() != "application/json"):
+            self.report(403, {"error": "Control requests require the web application."})
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 8192:
+                raise ValueError("Invalid request length.")
+            data = json.loads(self.rfile.read(length))
+            if not isinstance(data, dict):
+                raise ValueError("Expected a JSON object.")
+            rig = self.server.rig
+            path = urlsplit(self.path).path
+            if path == "/api/image":
+                rig.update(data)
+            elif path == "/api/reset":
+                rig.update(DEFAULTS)
+            elif path == "/api/move":
+                rig.move(data)
+            elif path == "/api/release":
+                rig.release()
+            elif path == "/api/save":
+                self.report(200, {"saved": rig.save()})
+                return
+            else:
+                self.report(404, {"error": "Not found."})
+                return
+            self.report(200, rig.status())
+        except (ValueError, UnicodeError, OverflowError) as exc:
+            self.report(400, {"error": str(exc)})
+        except (RuntimeError, OSError) as exc:
+            self.report(503, {"error": str(exc)})
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, default=Path(__file__).with_name("config.json"))
+    config = json.loads(parser.parse_args().config.read_text())
+    password = config["password"]
+    port, limit = config.get("port", 8080), config.get("limit", 45)
+    if not isinstance(password, str) or len(password) < 16 or ":" in password:
+        raise ValueError("A password of at least 16 characters is required.")
+    if type(port) is not int or not 1024 <= port <= 65535:
+        raise ValueError("Invalid port.")
+    if type(limit) is not int or not 5 <= limit <= 90:
+        raise ValueError("Invalid servo limit.")
+    rig = Rig(limit)
+    server = Server(("0.0.0.0", port), rig, password, Path(__file__).with_name("web"))
+
+    def shutdown(*_):
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, shutdown)
+    signal.signal(signal.SIGINT, shutdown)
+    rig.start()
     try:
-        camera.stop()
-        camera.close()
+        server.serve_forever()
     finally:
-        root.destroy()
+        rig.close()
+        server.server_close()
 
-root.protocol("WM_DELETE_WINDOW", close)
-apply_camera()
-root.after(100, refresh)
-root.mainloop()
+if __name__ == "__main__":
+    main()

@@ -1,6 +1,7 @@
 """Responsive layout and real Chromium interaction tests using a mocked rig."""
 import io
 import os
+import re
 import sys
 import threading
 import time
@@ -8,7 +9,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 from PIL import Image, ImageDraw
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from camera_pan_tilt_test import Rig, Server
@@ -74,7 +75,7 @@ def main():
                 errors = []
                 page.on("pageerror", lambda error: errors.append(str(error)))
                 page.goto(url, wait_until="domcontentloaded")
-                page.wait_for_function("document.querySelector('#connection').classList.contains('live')")
+                expect(page.locator("#connection")).to_have_class(re.compile(r"\blive\b"))
                 check_layout(page, label)
                 if os.environ.get("SCREENSHOT_DIR"):
                     folder = Path(os.environ["SCREENSHOT_DIR"])
@@ -82,7 +83,7 @@ def main():
                     page.screenshot(path=str(folder / f"{label}.png"), full_page=False)
                 # Check all controls remain reachable when the sticky preview is present.
                 page.locator("#center").click()
-                page.wait_for_function("document.querySelector('#position').textContent.includes('P 0°')")
+                expect(page.locator("#position")).to_contain_text("P 0°")
                 assert (rig.pan, rig.tilt) == (0, 0)
                 if touch:
                     # Chromium touch input exercises pointer capture and touch-action.
@@ -117,10 +118,10 @@ def main():
                 page.locator("#pan").fill("10")
                 page.locator("#tilt").fill("-5")
                 page.locator("#move").click()
-                page.wait_for_function("document.querySelector('#position').textContent.includes('P 10°')")
+                expect(page.locator("#position")).to_contain_text("P 10°")
                 assert (rig.pan, rig.tilt) == (10, -5), label
                 page.locator("#release").click()
-                page.wait_for_function("document.querySelector('#joystick').getAttribute('aria-disabled') === 'true'")
+                expect(page.locator("#joystick")).to_have_attribute("aria-disabled", "true")
                 assert (rig.pan, rig.tilt) == (None, None)
                 assert not errors, (label, errors)
                 context.close()

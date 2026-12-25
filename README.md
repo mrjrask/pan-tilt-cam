@@ -1,6 +1,6 @@
 # Camera & Pan-Tilt
 
-Headless LAN web application for Raspberry Pi OS, a CSI camera and the Pimoroni Pan-Tilt HAT. View a shared 640×480 MJPEG stream and control brightness, contrast, saturation, sharpness, white balance, manual exposure/gain, green tint correction, image rotation, pan and tilt from a browser. Rotation defaults to 180 degrees. Download a photo or save it to the Pi's Pictures directory.
+Headless LAN web application for Raspberry Pi OS, a CSI camera and the Pimoroni Pan-Tilt HAT. View a shared selectable-resolution MJPEG stream and control brightness, contrast, saturation, sharpness, white balance, manual exposure/gain, green tint correction, image rotation, pan and tilt from a browser. Rotation defaults to 180 degrees. Download a photo or save it to the Pi's Pictures directory.
 
 ## Install or upgrade
 
@@ -50,6 +50,8 @@ Use a different port or servo limit:
 
 The default servo limit is ±45 degrees. Expand only after checking cable travel and mounting clearance. No movement occurs at startup; angles shown after motion are commanded positions, not sensor measurements. Support the camera before releasing servo drive. The application retries camera startup every five seconds if unavailable.
 
+The live preview stays visible while scrolling through the controls: beside them on wide displays, or pinned at the top on portrait phones and tablets.
+
 ### Live controller
 
 Center or set manual angles once after startup or after releasing the servos.
@@ -63,6 +65,32 @@ The server clamps every incremental command to the configured servo travel limit
 A lost connection cannot leave a sustained server-side move running.
 
 The preview's green correction and 180° rotation are software adjustments; the saved/downloaded JPEG includes them. Rotation is on by default and can be toggled in Image adjustments. Image settings reset to their defaults when the server restarts.
+
+### Camera Module 3 features
+
+The Camera panel detects the camera model and available controls. On an IMX708
+Camera Module 3 (including Wide), use:
+
+- **Continuous autofocus** for live tracking, **Single autofocus** with Focus now
+  for a stationary subject, or **Manual focus** using the lens-position slider.
+  Position is in dioptres (0 is infinity); the range comes from libcamera.
+- **Sensor HDR** to improve bright/dark detail. On Pi 4 this changes the IMX708
+  sensor mode, not the Pi 5 ISP HDR mode. Switching HDR briefly interrupts the
+  live preview; supported stills are up to 2304×1296 with HDR, or 4608×2592
+  with HDR off. The available resolution is shown in the Camera panel.
+- **Live resolution**: 640×480, 1280×720 or 1920×1080, depending on the camera.
+  Higher resolutions use more CPU and network bandwidth and stream at lower
+  frame rates. The default is 640×480. The status displays actual frame size
+  and measured streaming rate.
+- **Full-resolution photo** captures the largest supported still image using
+  the camera, not an enlarged preview. The shared preview pauses briefly and
+  then resumes. Download the JPEG directly or save it to the Pi's Pictures
+  directory. Existing preview-frame capture remains available.
+
+Focus/HDR controls are disabled when unsupported. Camera settings (including
+focus, resolution and HDR) reset to defaults when the service restarts.
+No extra packages are required for these features on a current Picamera2 installation.
+Stop the service before running standalone rpicam utilities, then start it again.
 
 Recreate the virtual environment if necessary:
 

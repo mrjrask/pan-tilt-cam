@@ -27,3 +27,6 @@ Thumbs.db
 .env
 .env.*
 camera-test-*.jpg
+
+# Local web service credentials
+config.json

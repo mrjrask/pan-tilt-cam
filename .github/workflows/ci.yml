@@ -48,3 +48,17 @@ jobs:
           python-version: '3.13'
       - name: Test install, reinstall, rebuild and uninstall
         run: python tests/test_installer.py
+
+  web-api:
+    name: Web API and Browser Assets
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Test authenticated web API, stream and control validation
+        run: python tests/test_web.py
+      - name: Validate browser JavaScript
+        run: node --check web/app.js

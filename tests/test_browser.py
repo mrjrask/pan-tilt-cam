@@ -100,7 +100,7 @@ def main():
                     page.wait_for_timeout(450)
                     assert "active" in pad.get_attribute("class"), (label, "touch did not activate joystick", box)
                     cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
-                    assert rig.pan > 0, f"{label}: joystick did not move"
+                    assert rig.pan < 0, f"{label}: rotated joystick did not reverse pan"
                     stable_position(rig)
                 else:
                     button = page.locator(".dir-up")
@@ -110,15 +110,39 @@ def main():
                     page.mouse.down()
                     page.wait_for_timeout(350)
                     page.mouse.up()
-                    assert rig.tilt > 0
+                    assert rig.tilt < 0
                     stable_position(rig)
                     pad = page.locator("#joystick")
                     pad.focus()
                     page.keyboard.down("ArrowLeft")
                     page.wait_for_timeout(350)
                     page.keyboard.up("ArrowLeft")
-                    assert rig.pan < 0
+                    assert rig.pan > 0
                     stable_position(rig)
+                if not touch:
+                    # On a rotated preview, an explicit axis reversal cancels
+                    # automatic orientation compensation, independently per axis.
+                    page.locator("#center").click()
+                    expect(page.locator("#position")).to_contain_text("P 0° · T 0°")
+                    page.locator("#invert-pan").check()
+                    page.locator(".dir-right").press("Enter")
+                    expect(page.locator("#position")).to_contain_text("P 2° · T 0°")
+                    page.locator("#invert-pan").uncheck()
+                    page.locator("#invert-tilt").check()
+                    page.locator(".dir-up").press("Enter")
+                    expect(page.locator("#position")).to_contain_text("P 2° · T 2°")
+                    page.locator("#invert-tilt").uncheck()
+                    # Toggle rotation off and verify original physical directions.
+                    with page.expect_response(lambda response: response.url.endswith("/api/image")):
+                        page.locator("#rotate").uncheck()
+                    assert rig.settings["rotate"] is False
+                    page.locator(".dir-right").press("Enter")
+                    expect(page.locator("#position")).to_contain_text("P 4° · T 2°")
+                    page.locator(".dir-up").press("Enter")
+                    expect(page.locator("#position")).to_contain_text("P 4° · T 4°")
+                    with page.expect_response(lambda response: response.url.endswith("/api/image")):
+                        page.locator("#rotate").check()
+                    assert rig.settings["rotate"] is True
                 page.locator("#manual-angles summary").click()
                 page.locator("#pan").fill("10")
                 page.locator("#tilt").fill("-5")

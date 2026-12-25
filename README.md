@@ -55,8 +55,10 @@ The default servo limit is ±45 degrees. Expand only after checking cable travel
 Center or set manual angles once after startup or after releasing the servos.
 Drag the joystick or hold one of the direction buttons to move continuously in bounded
 steps; let go to stop. Desktop users can focus the joystick and use the arrow keys.
-Choose Slow, Normal or Fast, and reverse either axis if the mounting orientation
-requires it. The manual angle sliders are still available under **Manual angle controls**.
+Choose Slow, Normal or Fast. Direction buttons, joystick, and keyboard arrows
+automatically reverse both axes when 180° video rotation is enabled so movement
+follows the preview. Reverse either axis independently if mounting requires an
+additional adjustment. Manual angle sliders retain physical servo angles. The manual angle sliders are still available under **Manual angle controls**.
 The server clamps every incremental command to the configured servo travel limit.
 A lost connection cannot leave a sustained server-side move running.
 
